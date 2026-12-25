@@ -2,11 +2,8 @@
 
 namespace decentralized_path_auction {
 
-Auction::Auction(float start_price)
-        : _bids({{start_price, {""}}}) {}
-
-Auction::~Auction() {
-    for (auto& bid : _bids) {
+static void unlinkBids(Auction::Bids& bids) {
+    for (auto& bid : bids) {
         if (bid.second.next) {
             bid.second.next->prev = bid.second.prev;
         }
@@ -14,6 +11,19 @@ Auction::~Auction() {
             bid.second.prev->next = bid.second.next;
         }
     }
+}
+
+Auction::Auction(float start_price)
+        : _bids({{start_price, {""}}}) {}
+
+Auction::~Auction() {
+    unlinkBids(_bids);
+}
+
+void Auction::clearBids(float start_price) {
+    Bids new_bids{{start_price, {""}}};
+    unlinkBids(_bids);
+    _bids.swap(new_bids);
 }
 
 Auction::Error Auction::insertBid(const std::string& bidder, float price, float duration, Bid*& prev) {

@@ -31,13 +31,16 @@ PathSearch::Error PathSearch::Config::validate() const {
 }
 
 Visit PathSearch::selectSource(const Nodes& sources) {
+    if (!_dst_nodes.getNodes().empty() && !_dst_nodes.findAnyNode(Node::NO_FALLBACK)) {
+        return {nullptr, FLT_MAX, 0, FLT_MAX};
+    }
     NodePtr min_node = nullptr;
     float base_price = FLT_MAX;
     float min_cost = FLT_MAX;
     float alt_cost = FLT_MAX;
     // select node with lowest required bid and set price equal to second best alternative
     for (auto& node : sources) {
-        if (!Node::validate(node)) {
+        if (!Node::validate(node) || node->state >= Node::DISABLED) {
             continue;
         }
         auto& [bid_price, bid] = *node->auction.getHighestBid(_config.agent_id);
@@ -49,6 +52,9 @@ Visit PathSearch::selectSource(const Nodes& sources) {
             std::swap(cost, min_cost);
         }
         alt_cost = std::min(alt_cost, cost);
+    }
+    if (!min_node || base_price >= FLT_MAX) {
+        return {nullptr, FLT_MAX, 0, FLT_MAX};
     }
     return {min_node, determinePrice(base_price, FLT_MAX, min_cost, alt_cost), 0, base_price};
 }
@@ -186,15 +192,18 @@ float PathSearch::getCostEstimate(const NodePtr& node, float base_price, const A
     auto& [key, cost_estimate] = _cost_estimates[bid.id];
     BidKey new_key = {_search_nonce, node.get(), base_price};
     if (key != new_key) {
-        key = new_key;
         // initialize cost proportional to travel time from node to destination
         if (_dst_nodes.getNodes().empty()) {
             cost_estimate = 0;
         } else {
             assert(Node::validate(node));
             auto nearest_goal = _dst_nodes.findNearestNode(node->position, Node::NO_FALLBACK);
+            if (!nearest_goal) {
+                return FLT_MAX;
+            }
             cost_estimate = _config.travel_time(nullptr, node, nearest_goal) * _config.time_exchange_rate;
         }
+        key = new_key;
     }
     return cost_estimate;
 }
@@ -238,12 +247,12 @@ float PathSearch::findMinCostVisit(Visit& min_cost_visit, const Visit& visit, co
                 continue;
             }
             // skip if there is no price gap between base bid and next higher bid
-            if (higher_bid != adj_bids.end() && higher_bid->second.bidder != _config.agent_id) {
-                float mid_price = bid_price + 0.5f * (higher_bid->first - bid_price);
-                if (mid_price == bid_price || mid_price == higher_bid->first) {
-                    DEBUG_PRINTF("No Price Gap\r\n");
-                    continue;
-                }
+            float higher_price = higher_bid != adj_bids.end() && higher_bid->second.bidder != _config.agent_id
+                                         ? higher_bid->first
+                                         : FLT_MAX;
+            if (std::nextafter(bid_price, FLT_MAX) >= higher_price) {
+                DEBUG_PRINTF("No Price Gap\r\n");
+                continue;
             }
             // skip if bid came from previous visit
             float adj_cost = getCostEstimate(adj_node, bid_price, bid);
@@ -372,20 +381,26 @@ float PathSearch::determinePrice(float base_price, float price_limit, float cost
     assert(cost <= alternative_cost);
     assert(base_price < price_limit);
     base_price = std::nextafter(base_price, FLT_MAX);
+    float max_price = std::nextafter(price_limit, -FLT_MAX);
     // just raise by price increment if alternative doesn't exist
     float min_price = base_price + _config.price_increment;
     if (alternative_cost >= FLT_MAX && price_limit >= FLT_MAX) {
-        return min_price;
+        return std::min(min_price, max_price);
+    }
+    // keep strictly below price_limit even when floats are only 1-2 ULPs apart
+    if (base_price >= max_price) {
+        return max_price;
     }
     // take mid price if it is lower than minimum increment to avoid bidding over slot limit
-    float mid_price = base_price + (price_limit - base_price) / 2;
+    float mid_price = static_cast<float>((static_cast<double>(base_price) + static_cast<double>(price_limit)) * 0.5);
     if (mid_price <= min_price) {
-        return mid_price;
+        return std::min(mid_price, max_price);
     }
     // willing to pay additionally up to the surplus benefit compared to best alternative
     float price = base_price + alternative_cost - cost;
-    float three_quarter_price = mid_price + (price_limit - mid_price) / 2;
-    return std::clamp(price, min_price, three_quarter_price);
+    float three_quarter_price =
+            static_cast<float>((static_cast<double>(mid_price) + static_cast<double>(price_limit)) * 0.5);
+    return std::clamp(price, min_price, std::min(three_quarter_price, max_price));
 }
 
 }  // namespace decentralized_path_auction

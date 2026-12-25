@@ -100,6 +100,26 @@ TEST(graph, move_assign) {
     }
 }
 
+TEST(graph, move_construct_and_self_move) {
+    Nodes nodes;
+    Graph graph1;
+    make_pathway(graph1, nodes, {0, 0}, {1, 10}, 5);
+    Graph& self = graph1;
+    graph1 = std::move(self);
+    ASSERT_EQ(graph1.getNodes().size(), nodes.size());
+    for (auto& node : nodes) {
+        EXPECT_FALSE(node->edges.empty());
+        EXPECT_NE(node->state, Node::DELETED);
+    }
+    Graph graph2(std::move(graph1));
+    EXPECT_TRUE(graph1.getNodes().empty());
+    EXPECT_EQ(graph2.getNodes().size(), nodes.size());
+    for (auto& node : nodes) {
+        EXPECT_FALSE(node->edges.empty());
+        EXPECT_NE(node->state, Node::DELETED);
+    }
+}
+
 TEST(graph, insert_node) {
     Graph graph;
     NodePtr node(new Node{{0, 0}});
@@ -132,6 +152,15 @@ TEST(graph, remove_node) {
     ASSERT_TRUE(node->edges.empty());
     ASSERT_EQ(node->state, Node::DELETED);
     ASSERT_EQ(node.use_count(), 1);
+    // reject deleting node belonging to a different graph without mutating it
+    Graph other;
+    auto foreign = other.insertNode({1, 1});
+    ASSERT_TRUE(foreign);
+    foreign->edges.push_back(foreign);
+    ASSERT_FALSE(graph.removeNode(foreign));
+    EXPECT_EQ(foreign->state, Node::DEFAULT);
+    EXPECT_EQ(foreign->edges.size(), 1u);
+    EXPECT_TRUE(other.containsNode(foreign));
     // all nodes removed
     ASSERT_TRUE(graph.getNodes().empty());
 }

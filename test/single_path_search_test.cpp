@@ -375,3 +375,108 @@ TEST(single_path_search, directional_edge) {
     ASSERT_EQ(path.size(), 1u);
     ASSERT_EQ(path.back().node, nodes[1]);
 }
+
+TEST(single_path_search, select_source_edge_cases) {
+    Graph graph;
+    auto n0 = graph.insertNode(Point{0, 0});
+    auto n1 = graph.insertNode(Point{1, 0});
+    auto dst = graph.insertNode(Point{2, 0});
+    PathSearch path_search({"A"});
+    ASSERT_EQ(path_search.setDestinations({dst}), PathSearch::SUCCESS);
+    // empty sources
+    EXPECT_EQ(path_search.selectSource({}).node, nullptr);
+    // disabled source skipped when valid source exists
+    n0->state = Node::DISABLED;
+    EXPECT_EQ(path_search.selectSource({n0}).node, nullptr);
+    EXPECT_EQ(path_search.selectSource({n0, n1}).node, n1);
+    n0->state = Node::DEFAULT;
+    // all sources priced at FLT_MAX
+    Auction::Bid* prev = nullptr;
+    ASSERT_EQ(n0->auction.insertBid("B", FLT_MAX, 0, prev), Auction::SUCCESS);
+    EXPECT_EQ(path_search.selectSource({n0}).node, nullptr);
+    // destination changed to NO_PARKING after setDestinations
+    dst->state = Node::NO_PARKING;
+    EXPECT_EQ(path_search.selectSource({n1}).node, nullptr);
+}
+
+TEST(single_path_search, determine_price_rounding_and_overflow) {
+    // 2 ULPs apart: p_lo = 1.0f, p_hi = 0x1.000004p+0f
+    {
+        Graph graph;
+        auto n0 = graph.insertNode(Point{0, 0});
+        auto n1 = graph.insertNode(Point{1, 0});
+        n0->edges.push_back(n1);
+        Auction::Bid* prev_c = nullptr;
+        constexpr float p_lo = 1.0f;
+        constexpr float p_hi = 0x1.000004p+0f;
+        n1->auction.clearBids(p_lo);
+        ASSERT_EQ(n1->auction.insertBid("C", p_hi, 0, prev_c), Auction::SUCCESS);
+        PathSearch path_search({"A"});
+        ASSERT_EQ(path_search.setDestinations({n1}), PathSearch::SUCCESS);
+        Path path = {{n0}};
+        ASSERT_EQ(path_search.iterate(path, 10), PathSearch::SUCCESS);
+        ASSERT_EQ(path.size(), 2u);
+        EXPECT_GT(path[1].price, p_lo);
+        EXPECT_LT(path[1].price, p_hi);
+    }
+    // three_quarter_price rounding edge case
+    {
+        Graph graph;
+        auto n0 = graph.insertNode(Point{0, 0});
+        auto n1 = graph.insertNode(Point{1, 0});
+        n0->edges.push_back(n1);
+        Auction::Bid* prev_c = nullptr;
+        constexpr float p_lo = 0x1.000002p+0f;
+        constexpr float p_hi = 0x1.000008p+0f;
+        n1->auction.clearBids(p_lo);
+        ASSERT_EQ(n1->auction.insertBid("C", p_hi, 0, prev_c), Auction::SUCCESS);
+        PathSearch::Config cfg;
+        cfg.agent_id = "A";
+        cfg.price_increment = 1e-10f;
+        PathSearch path_search(cfg);
+        ASSERT_EQ(path_search.setDestinations({n1}), PathSearch::SUCCESS);
+        Path path = {{n0}};
+        ASSERT_EQ(path_search.iterate(path, 10), PathSearch::SUCCESS);
+        ASSERT_EQ(path.size(), 2u);
+        EXPECT_GT(path[1].price, p_lo);
+        EXPECT_LT(path[1].price, p_hi);
+    }
+    // large span that previously overflowed price_limit - base_price
+    {
+        Graph graph;
+        auto n0 = graph.insertNode(Point{0, 0});
+        auto n1 = graph.insertNode(Point{1, 0});
+        n0->edges.push_back(n1);
+        Auction::Bid* prev_c = nullptr;
+        constexpr float p_lo = -1e38f;
+        const float p_hi = std::nextafter(FLT_MAX, 0.0f);
+        n1->auction.clearBids(p_lo);
+        ASSERT_EQ(n1->auction.insertBid("C", p_hi, 0, prev_c), Auction::SUCCESS);
+        PathSearch path_search({"A"});
+        ASSERT_EQ(path_search.setDestinations({n1}), PathSearch::SUCCESS);
+        Path path = {{n0}};
+        ASSERT_EQ(path_search.iterate(path, 10), PathSearch::SUCCESS);
+        ASSERT_EQ(path.size(), 2u);
+        EXPECT_GT(path[1].price, p_lo);
+        EXPECT_LT(path[1].price, p_hi);
+        EXPECT_TRUE(std::isfinite(path[1].price));
+    }
+    // 1 ULP gap should be skipped cleanly
+    {
+        Graph graph;
+        auto n0 = graph.insertNode(Point{0, 0});
+        auto n1 = graph.insertNode(Point{1, 0});
+        n0->edges.push_back(n1);
+        Auction::Bid* prev_c = nullptr;
+        constexpr float p_lo = 1.0f;
+        constexpr float p_hi = 0x1.000002p+0f;
+        n1->auction.clearBids(p_lo);
+        ASSERT_EQ(n1->auction.insertBid("C", p_hi, 0, prev_c), Auction::SUCCESS);
+        PathSearch path_search({"A"});
+        ASSERT_EQ(path_search.setDestinations({n1}), PathSearch::SUCCESS);
+        Path path = {{n0}};
+        ASSERT_EQ(path_search.iterate(path, 10), PathSearch::SUCCESS);
+        ASSERT_EQ(path.size(), 2u);
+        EXPECT_GT(path[1].price, p_hi);
+    }
+}

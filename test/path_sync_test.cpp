@@ -386,3 +386,100 @@ TEST(path_sync, detect_cycle) {
         ASSERT_EQ(path_sync.updatePath("B", path_b, 0), PathSync::PATH_CAUSES_CYCLE);
     }
 }
+
+TEST(path_sync, move_construct_and_self_move) {
+    Graph graph;
+    Nodes nodes;
+    make_pathway(graph, nodes, {0, 0}, {4, 4}, 5);
+    Path path;
+    for (auto& node : nodes) {
+        path.push_back(Visit{node, 1, 1});
+    }
+    PathSync ps1;
+    ASSERT_EQ(ps1.updatePath("A", path, 0), PathSync::SUCCESS);
+    PathSync& self = ps1;
+    ps1 = std::move(self);
+    EXPECT_EQ(ps1.getPaths().size(), 1u);
+    for (auto& node : nodes) {
+        EXPECT_EQ(node->auction.getBids().size(), 2u);
+    }
+    PathSync ps2(std::move(ps1));
+    EXPECT_TRUE(ps1.getPaths().empty());
+    EXPECT_EQ(ps2.getPaths().size(), 1u);
+    for (auto& node : nodes) {
+        EXPECT_EQ(node->auction.getBids().size(), 2u);
+    }
+}
+
+TEST(path_sync, update_path_insert_failure_rolls_back) {
+    Graph graph;
+    Nodes nodes;
+    make_pathway(graph, nodes, {0, 0}, {2, 2}, 3);
+    PathSync path_sync;
+    // external bid owned by A not tracked in _paths
+    Auction::Bid* ext_prev = nullptr;
+    ASSERT_EQ(nodes[1]->auction.insertBid("A", 2, 1, ext_prev), Auction::SUCCESS);
+    // failure when A has no prior path should leave no entry and no partial bid
+    Path bad_path = {{nodes[0], 3, 1}, {nodes[1], 2, 1}, {nodes[2], 3, 1}};
+    EXPECT_EQ(path_sync.updatePath("A", bad_path, 0), PathSync::VISIT_PRICE_ALREADY_EXIST);
+    EXPECT_TRUE(path_sync.getPaths().empty());
+    EXPECT_EQ(nodes[0]->auction.getBids().size(), 1u);
+    EXPECT_EQ(nodes[1]->auction.getBids().size(), 2u);
+    EXPECT_EQ(nodes[2]->auction.getBids().size(), 1u);
+    // failure when A has a prior path should restore the old bids and remove partial prefix
+    Path old_path = {{nodes[0], 5, 1}, {nodes[2], 5, 1}};
+    ASSERT_EQ(path_sync.updatePath("A", old_path, 0), PathSync::SUCCESS);
+    EXPECT_EQ(path_sync.updatePath("A", bad_path, 1), PathSync::VISIT_PRICE_ALREADY_EXIST);
+    EXPECT_EQ(nodes[0]->auction.getBids().size(), 2u);
+    EXPECT_EQ(nodes[0]->auction.getHighestBid()->first, 5);
+    EXPECT_EQ(nodes[1]->auction.getBids().size(), 2u);
+    EXPECT_EQ(nodes[1]->auction.getHighestBid()->first, 2);
+    EXPECT_EQ(nodes[2]->auction.getBids().size(), 2u);
+    EXPECT_EQ(nodes[2]->auction.getHighestBid()->first, 5);
+    EXPECT_EQ(path_sync.getPaths().at("A").path_id, 0u);
+}
+
+TEST(path_sync, update_progress_outbid_at_start) {
+    Graph graph;
+    Nodes nodes;
+    make_pathway(graph, nodes, {0, 0}, {3, 3}, 4);
+    Path path;
+    for (auto& node : nodes) {
+        path.push_back(Visit{node, 1, 1});
+    }
+    PathSync path_sync;
+    ASSERT_EQ(path_sync.updatePath("A", path, 0), PathSync::SUCCESS);
+    Auction::Bid* prev = nullptr;
+    ASSERT_EQ(nodes[0]->auction.insertBid("B", 2, 1, prev), Auction::SUCCESS);
+    EXPECT_EQ(path_sync.updateProgress("A", 0, 2, 0), PathSync::PROGRESS_RANGE_CONFLICT);
+    EXPECT_EQ(path_sync.getPaths().at("A").progress_max, 0u);
+    EXPECT_EQ(path_sync.updateProgress("A", 0, 0, 0), PathSync::SUCCESS);
+    // outbid at non-zero progress_min should preserve progress_min <= progress_max
+    prev = nullptr;
+    ASSERT_EQ(nodes[1]->auction.insertBid("B", 2, 1, prev), Auction::SUCCESS);
+    EXPECT_EQ(path_sync.updateProgress("A", 1, 2, 0), PathSync::PROGRESS_RANGE_CONFLICT);
+    EXPECT_EQ(path_sync.getPaths().at("A").progress_min, 1u);
+    EXPECT_EQ(path_sync.getPaths().at("A").progress_max, 1u);
+}
+
+TEST(path_sync, check_wait_status_no_stopping_and_external_bid) {
+    Graph graph;
+    Nodes nodes;
+    make_pathway(graph, nodes, {0, 0}, {2, 2}, 3);
+    Path path = {{nodes[0], 3, 1}, {nodes[1], 3, 1}, {nodes[2], 3, 1}};
+    PathSync path_sync;
+    ASSERT_EQ(path_sync.updatePath("A", path, 0), PathSync::SUCCESS);
+    // destination NO_STOPPING should be rejected consistently with validate()
+    nodes[2]->state = Node::NO_STOPPING;
+    auto status = path_sync.checkWaitStatus("A");
+    EXPECT_EQ(status.error, PathSync::DESTINATION_NODE_NO_PARKING);
+    EXPECT_EQ(status.blocked_progress, 2u);
+    EXPECT_EQ(status.remaining_duration, FLT_MAX);
+    nodes[2]->state = Node::DEFAULT;
+    // lower external bid not registered in PathSync should not throw std::out_of_range
+    Auction::Bid* prev = nullptr;
+    ASSERT_EQ(nodes[1]->auction.insertBid("EXT", 1, 1, prev), Auction::SUCCESS);
+    status = path_sync.checkWaitStatus("A");
+    EXPECT_EQ(status.error, PathSync::SUCCESS);
+    EXPECT_EQ(status.blocked_progress, 3u);
+}
