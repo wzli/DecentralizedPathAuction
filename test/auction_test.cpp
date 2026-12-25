@@ -179,3 +179,19 @@ TEST(auction, get_highest_bid) {
     EXPECT_EQ(auction.getHighestBid("A")->first, 3);
     EXPECT_EQ(auction.getHighestBid("B")->first, 1);
 }
+
+TEST(auction, clear_bids) {
+    Auction auc1(0), auc2(0), auc3(0);
+    Auction::Bid* prev = nullptr;
+    ASSERT_EQ(auc1.insertBid("A", 1, 0, prev), Auction::SUCCESS);
+    ASSERT_EQ(auc2.insertBid("A", 2, 0, prev), Auction::SUCCESS);
+    ASSERT_EQ(auc3.insertBid("A", 3, 0, prev), Auction::SUCCESS);
+
+    auc2.clearBids(5);
+    ASSERT_EQ(auc2.getBids().size(), 1u);
+    EXPECT_EQ(auc2.getBids().begin()->first, 5);
+    auto* bid1 = &std::next(auc1.getBids().begin())->second;
+    auto* bid3 = &std::next(auc3.getBids().begin())->second;
+    EXPECT_EQ(bid1->next, bid3);
+    EXPECT_EQ(bid3->prev, bid1);
+}

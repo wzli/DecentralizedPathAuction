@@ -47,8 +47,16 @@ public:
     using Paths = std::unordered_map<std::string, PathInfo>;
 
     // non-copyable but movable
+    PathSync() = default;
+    PathSync(PathSync&& rhs) noexcept { _paths.swap(rhs._paths); }
     ~PathSync() { clearPaths(); }
-    PathSync& operator=(PathSync&& rhs) { return clearPaths(), _paths.swap(rhs._paths), *this; }
+    PathSync& operator=(PathSync&& rhs) {
+        if (this != &rhs) {
+            clearPaths();
+            _paths.swap(rhs._paths);
+        }
+        return *this;
+    }
 
     Error updatePath(const std::string& agent_id, const Path& path, size_t path_id);
     Error updateProgress(const std::string& agent_id, size_t progress_min, size_t progress_max, size_t path_id);

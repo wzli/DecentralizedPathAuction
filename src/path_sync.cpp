@@ -2,10 +2,14 @@
 
 namespace decentralized_path_auction {
 
-static const Auction::Bid* insertBids(const std::string& agent_id, Path::const_iterator it, Path::const_iterator end) {
+static const Auction::Bid* insertBids(const std::string& agent_id, Path::const_iterator it, Path::const_iterator end,
+        Path::const_iterator* failed_it = nullptr) {
     Auction::Bid* prev_bid = nullptr;
     for (; it != end; ++it) {
         if (it->node->auction.insertBid(agent_id, it->price, it->duration, prev_bid)) {
+            if (failed_it) {
+                *failed_it = it;
+            }
             return nullptr;
         };
     }
@@ -47,8 +51,17 @@ PathSync::Error PathSync::updatePath(const std::string& agent_id, const Path& pa
     // remove old bids and insert new ones
     auto& info = _paths[agent_id];
     auto remove_error = removeBids(agent_id, info.path.begin() + info.progress_min, info.path.end());
-    auto tail_bid = insertBids(agent_id, path.begin(), path.end());
-    assert(tail_bid && "insert bid failed");
+    Path::const_iterator failed_it;
+    auto tail_bid = insertBids(agent_id, path.begin(), path.end(), &failed_it);
+    if (!tail_bid) {
+        // revert partially inserted bids and restore previous path
+        removeBids(agent_id, path.begin(), failed_it);
+        insertBids(agent_id, info.path.begin() + info.progress_min, info.path.end());
+        if (info.path.empty()) {
+            _paths.erase(agent_id);
+        }
+        return VISIT_PRICE_ALREADY_EXIST;
+    }
     // check if new path causes cycle
     thread_local size_t cycle_nonce = 0;
     thread_local std::vector<CycleVisit> cycle_visits;
@@ -115,8 +128,9 @@ PathSync::Error PathSync::updateProgress(
     }
 
     // claim all nodes up to progress_max
-    for (; info.progress_max < std::min(progress_max + 1, info.path.size()); ++info.progress_max) {
-        auto& path = info.path[info.progress_max];
+    size_t claimed = info.progress_max;
+    for (; claimed < std::min(progress_max + 1, info.path.size()); ++claimed) {
+        auto& path = info.path[claimed];
         auto& auction = path.node->auction;
         auto highest = auction.getHighestBid();
         // claim until agent is no longer highest bidder
@@ -133,7 +147,9 @@ PathSync::Error PathSync::updateProgress(
         }
         path.price = FLT_MAX;
     }
-    --info.progress_max;
+    if (claimed > info.progress_max) {
+        info.progress_max = claimed - 1;
+    }
     assert(info.progress_max < info.path.size());
     // warn if desired progress_max couldn't be claimed
     if (info.progress_max < progress_max) {
@@ -179,6 +195,7 @@ PathSync::WaitStatus PathSync::checkWaitStatus(const std::string& agent_id) cons
             case Node::DISABLED:
                 return {VISIT_NODE_DISABLED, progress, FLT_MAX};
             case Node::NO_PARKING:
+            case Node::NO_STOPPING:
                 if (progress + 1 == info.path.size()) {
                     return {DESTINATION_NODE_NO_PARKING, progress, FLT_MAX};
                 }
@@ -203,7 +220,11 @@ PathSync::WaitStatus PathSync::checkWaitStatus(const std::string& agent_id) cons
         // consider any path with progress_min == progress_max as blocked at that node
         auto& bids = info.path[progress].node->auction.getBids();
         if (progress > info.progress_min && std::any_of(std::next(bids.begin()), bids.end(), [&](const auto& bid) {
-                auto& other_info = _paths.at(bid.second.bidder);
+                auto other = _paths.find(bid.second.bidder);
+                if (other == _paths.end()) {
+                    return false;
+                }
+                auto& other_info = other->second;
                 return agent_id != bid.second.bidder && other_info.progress_min == other_info.progress_max &&
                        info.path[progress].node == other_info.path[other_info.progress_min].node;
             })) {

@@ -39,11 +39,12 @@ NodePtr NodeRTree::findAnyNode(Node::State criterion) const {
 ////////////////////////////////////////////////////////////////////////////////
 
 bool Graph::removeNode(NodePtr node) {
-    if (node) {
+    if (NodeRTree::removeNode(node)) {
         node->edges.clear();
         node->state = Node::DELETED;
+        return true;
     }
-    return NodeRTree::removeNode(std::move(node));
+    return false;
 }
 
 void Graph::clearNodes() {

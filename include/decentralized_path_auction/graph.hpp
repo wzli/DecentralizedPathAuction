@@ -71,8 +71,16 @@ protected:
 class Graph : public NodeRTree {
 public:
     // non-copyable but movable (to force ownership of nodes to a single graph instance)
+    Graph() = default;
+    Graph(Graph&& rhs) noexcept { _nodes.swap(rhs._nodes); }
     ~Graph() { clearNodes(); }
-    Graph& operator=(Graph&& rhs) { return clearNodes(), _nodes.swap(rhs._nodes), *this; }
+    Graph& operator=(Graph&& rhs) {
+        if (this != &rhs) {
+            clearNodes();
+            _nodes.swap(rhs._nodes);
+        }
+        return *this;
+    }
 
     void clearNodes() override;
     bool removeNode(NodePtr node) override;
